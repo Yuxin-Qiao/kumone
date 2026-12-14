@@ -1,15 +1,19 @@
 {
   "workflow": "Downstream Windows + Linux + Android Release",
-  "run_id": 32844734487,
-  "run_number": 22,
+  "run_id": 49263005523,
+  "run_number": 32,
   "run_attempt": 1,
   "status": "completed",
   "conclusion": "success",
-  "head_sha": "4c0ec3c57953eb47cafbafefdb8371c35e78d8cd",
-  "source_ref": "08e1218ed3420effebdf9b524caf23f10742c8e5",
-  "version": "0.2.5",
-  "tag": "downstream-v0.2.5-rc.2",
-  "prerelease": "true",
-  "url": "https://github.com/Yuxin-Qiao/kumone/actions/runs/32844734487",
-  "updated_at": "2026-08-25T11:59:38Z"
+  "head_sha": "c40db28c213b237aaa9d0200c99874faaa48babc",
+  "source_ref": "c40db28c213b237aaa9d0200c99874faaa48babc",
+  "version": "0.4.2",
+  "tag": "downstream-v0.4.2",
+  "prerelease": false,
+  "url": "https://github.com/Yuxin-Qiao/kumone/actions/runs/49273354084",
+  "updated_at": "2026-12-14T11:15:56Z",
+  "recovered": true,
+  "recovery_run_id": 49273354084,
+  "original_conclusion": "failure",
+  "original_url": "https://github.com/Yuxin-Qiao/kumone/actions/runs/49263005523"
 }
