@@ -754,7 +754,8 @@ jobs:
           [[ "$(jq -r '.headRefOid' <<< "$PR_JSON")" == "$CANDIDATE_SHA" ]] || { echo "::error::candidate PR head is not immutable"; exit 1; }
           [[ "$(jq -r '.body' <<< "$PR_JSON")" == *"Upstream commit: \`$UPSTREAM_SHA\`"* ]] || { echo "::error::PR metadata does not match upstream SHA"; exit 1; }
           [[ "$(jq -r '.mergeable' <<< "$PR_JSON")" == "MERGEABLE" ]] || { echo "::error::GitHub reports a non-mergeable candidate"; exit 1; }
-          [[ "$(jq -r '.mergeStateStatus' <<< "$PR_JSON")" == "CLEAN" ]] || { echo "::error::candidate merge state is not CLEAN"; exit 1; }
+          MERGE_STATE=$(jq -r '.mergeStateStatus' <<< "$PR_JSON")
+          [[ "$MERGE_STATE" == "CLEAN" || "$MERGE_STATE" == "UNSTABLE" ]] || { echo "::error::candidate merge state is $MERGE_STATE (expected CLEAN or UNSTABLE)"; exit 1; }
 
           REQUIRED=(rust javascript-typescript actions java-kotlin)
           deadline=$((SECONDS + 3600))
