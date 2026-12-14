@@ -259,10 +259,14 @@ jobs:
               case "$path" in
                 Cargo.toml|Cargo.lock|rust-toolchain.toml|.github/*|crates/*|tools/uniffi-bindgen/*|apps/windows/*|apps/android/*|contracts/*|docs/*|scripts/*|web/*|README.md|README_CN.md|MAINTAINERS.md)
                   echo "downstream owns conflict: $path"
-                  git checkout --ours -- "$path"
-                  git add -- "$path"
+                  if git cat-file -e "$BASE_SHA:$path" 2>/dev/null; then
+                    git checkout --ours -- "$path"
+                  else
+                    git rm -f --ignore-unmatch -- "$path"
+                  fi
+                  git add -A -- "$path"
                   ;;
-                CHANGELOG.md|Package.swift|Package.resolved|.gitignore|Sources/Kumone/*|Sources/KumoneLauncher/*|AppIcon.icon/*|ios/*|Scripts/*)
+                CHANGELOG.md|Package.swift|Package.resolved|.gitignore|Sources/Kumone/*|Sources/KumoneLauncher/*|AppIcon.icon/*|ios/*|Scripts/*|MacAssets.xcassets/*|Tests/*|Makefile|.airbuild|.airbuild/*)
                   echo "upstream owns conflict: $path"
                   if git cat-file -e "$UPSTREAM_SHA:$path" 2>/dev/null; then
                     git checkout "$UPSTREAM_SHA" -- "$path"
