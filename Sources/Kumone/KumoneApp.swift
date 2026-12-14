@@ -1,124 +1,96 @@
-import SwiftUI
-
 #if os(macOS)
-public struct KumoneApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+import AppKit
+import Combine
 
-    @StateObject private var player = PlayerService.shared
-    @StateObject private var account = AccountStore.shared
-    @StateObject private var settings = SettingsManager.shared
-    @StateObject private var toasts = ToastCenter.shared
-
-    public init() {}
-
-    public var body: some Scene {
-        WindowGroup("Kumone", id: "main") {
-            MainWindow()
-                .environmentObject(player)
-                .environmentObject(account)
-                .environmentObject(settings)
-                .environmentObject(toasts)
-                .tint(Theme.accent)
-                .preferredColorScheme(settings.appearance.colorScheme)
-                .frame(minWidth: player.showNowPlaying
-                           ? Theme.Layout.minWindowWidthSidebarCollapsed
-                           : Theme.Layout.minWindowWidth,
-                       minHeight: Theme.Layout.minWindowHeight)
-        }
-        .defaultSize(width: Theme.Layout.defaultWindowWidth,
-                     height: Theme.Layout.defaultWindowHeight)
-        .windowResizability(.contentMinSize)
-        .commands {
-            CommandGroup(after: .appInfo) {
-                CheckForUpdatesButton()
-            }
-
-            CommandMenu("播放") {
-                Button(player.isPlaying ? String(localized: "暂停") : String(localized: "播放")) {
-                    player.togglePlayPause()
-                }
-                .disabled(!player.hasCurrentTrack)
-
-                Button("下一首") { player.next() }
-                    .keyboardShortcut(.rightArrow, modifiers: .command)
-                Button("上一首") { player.previous() }
-                    .keyboardShortcut(.leftArrow, modifiers: .command)
-
-                Divider()
-
-                Button("随机播放") { player.toggleShuffle() }
-                    .keyboardShortcut("s", modifiers: [.command, .shift])
-                Button("循环模式") { player.cycleRepeatMode() }
-                    .keyboardShortcut("r", modifiers: [.command, .shift])
-
-                Divider()
-
-                Button(player.currentTrack.map { AccountStore.shared.isLiked($0.id) ? String(localized: "取消喜欢") : String(localized: "喜欢") } ?? String(localized: "喜欢")) {
-                    if let track = player.currentTrack {
-                        Task { await account.toggleLike(trackID: track.id) }
-                    }
-                }
-                .keyboardShortcut("l", modifiers: [.command, .shift])
-                .disabled(!player.hasCurrentTrack)
-
-                Button("歌词") {
-                    player.activePanel = player.activePanel == .lyrics ? nil : .lyrics
-                }
-                .keyboardShortcut("l", modifiers: .command)
-
-                Button("播放队列") {
-                    player.activePanel = player.activePanel == .queue ? nil : .queue
-                }
-                .keyboardShortcut("u", modifiers: .command)
-            }
-        }
-
-        Settings {
-            SettingsView()
-                .environmentObject(account)
-                .environmentObject(settings)
-                .tint(Theme.accent)
-                .preferredColorScheme(settings.appearance.colorScheme)
+/// The macOS app entry point: AppKit from here down. `KumoneLauncher` calls
+/// `KumoneApp.main()`, which runs `NSApplication` with `AppDelegate`.
+public enum KumoneApp {
+    public static func main() {
+        MainActor.assumeIsolated {
+            let app = NSApplication.shared
+            let delegate = AppDelegate()
+            app.delegate = delegate
+            app.setActivationPolicy(.regular)
+            withExtendedLifetime(delegate) { app.run() }
         }
     }
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     static weak var shared: AppDelegate?
 
     private var keyMonitor: Any?
-    /// Installed by the SwiftUI main scene. Calling it recreates the scene
-    /// when its NSWindow was released after the user closed the last window.
-    var openMainWindow: (() -> Void)?
+    private var bag = CancellableBag()
+    private let hiddenWindows = HiddenAppWindows()
+    private let mainMenu = MainMenuController()
+    private let menuBar = MenuBarPlayerController()
+    private(set) var mainWindowController: MainWindowController?
+    private var settingsWindowController: SettingsWindowController?
+    #if DEBUG
+    private var autoMixDebugWindowController: NSWindowController?
+    #endif
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
+    /// The single main window. Its close button / ⌘W order it out instead of
+    /// destroying it, so it can always be brought back (#60/#63/#66/#70).
+    var mainWindow: NSWindow? { mainWindowController?.window }
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
         Self.shared = self
-        // Space toggles play/pause unless a text field is being edited.
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            let noModifiers = event.modifierFlags
-                .intersection([.command, .option, .control, .shift]).isEmpty
-            let editingText = NSApp.keyWindow?.firstResponder is NSText
-                || NSApp.keyWindow?.firstResponder is NSTextView
-
-            // Space: play/pause (unless typing)
-            if event.keyCode == 49, noModifiers, !editingText {
-                Task { @MainActor in
-                    PlayerService.shared.togglePlayPause()
-                }
-                return nil
-            }
-            // Esc: close the immersive now-playing page
-            if event.keyCode == 53, noModifiers, MainActor.assumeIsolated({ PlayerService.shared.showNowPlaying }) {
-                Task { @MainActor in
-                    PlayerService.shared.showNowPlaying = false
-                }
-                return nil
-            }
-            return event
-        }
+        NSApp.mainMenu = mainMenu.build()
+        NSApp.windowsMenu = mainMenu.windowsMenu
+        NSApp.helpMenu = mainMenu.helpMenu
     }
 
-    @MainActor
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Drive NSApp.appearance from the setting so the native window chrome
+        // (main and Settings window titlebars/forms) tracks it, including the
+        // switch from a fixed theme back to "follow system" (#94).
+        SettingsManager.shared.$appearance
+            .sinkDistinctOnMain { appearance in Self.applyAppearance(appearance) }
+            .store(in: &bag)
+        // App-internal shortcut monitoring (local monitor). Global hotkeys are
+        // handled by GlobalHotKeyManager via the Carbon Event Hot Key API.
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            // Local monitors run on the main thread.
+            nonisolated(unsafe) let event = event
+            let consumed = MainActor.assumeIsolated { Self.interceptKeyEvent(event) == nil }
+            return consumed ? nil : event
+        }
+        // Sparkle starts with the app, as it did behind the SwiftUI menu.
+        _ = UpdaterManager.shared
+        installRouter()
+        menuBar.start()
+        PlaybackLifecycleMac.shared.start()
+
+        let controller = MainWindowController()
+        mainWindowController = controller
+        controller.showWindow(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        #if DEBUG
+        MacShellDebugHooks.install()
+        #endif
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        PlayerService.shared.checkpointPlayback()
+        PlaybackStateStorage.flush()
+    }
+
+    func applicationWillHide(_ notification: Notification) {
+        hiddenWindows.capture(NSApp.orderedWindows)
+    }
+
+    func applicationWillUnhide(_ notification: Notification) {
+        hiddenWindows.suppressUnhide(for: NSApp.keyWindow)
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        hiddenWindows.restore(keyWindow: NSApp.keyWindow)
+    }
+
+    func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
+
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
         DockMenu.shared.makeMenu()
     }
@@ -127,20 +99,146 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         false
     }
 
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows _: Bool) -> Bool {
-        // `hasVisibleWindows` includes helper windows such as desktop lyrics.
-        // If the WindowGroup has already released its NSWindow, use the
-        // SwiftUI scene action below to create it again.
-        if let mainWindow = sender.windows.first(where: {
-            $0.styleMask.contains(.titled) && $0.canBecomeMain
-        }), !mainWindow.isVisible {
-            mainWindow.makeKeyAndOrderFront(nil)
-        } else if !sender.windows.contains(where: {
-            $0.isVisible && $0.styleMask.contains(.titled) && $0.canBecomeMain
-        }) {
-            openMainWindow?()
+    /// `kumone://playlist/123` and other links handed to the app (#160).
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let url = urls.first else { return }
+        reopenMainWindow()
+        guard mainWindowController?.shell == nil else {
+            MusicLinkOpener.open(url: url)
+            return
         }
-        return true
+        // Behind the first-launch gate: open it once the shell is up.
+        var observer: NSObjectProtocol?
+        observer = NotificationCenter.default.addObserver(forName: Upstream.didChange, object: nil,
+                                                          queue: .main) { _ in
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { MusicLinkOpener.open(url: url) }
+            }
+        }
+    }
+
+    func applicationShouldHandleReopen(_: NSApplication, hasVisibleWindows _: Bool) -> Bool {
+        reopenMainWindow()
+        // Fully handled above.
+        return false
+    }
+
+    // MARK: Routing
+
+    private func installRouter() {
+        let router = AppRouter.shared
+        router.openDestinationHandler = { [weak self] destination in
+            self?.mainWindowController?.shell?.openDestination(destination)
+        }
+        router.openLoginHandler = { [weak self] in
+            self?.mainWindowController?.shell?.presentLogin()
+        }
+        router.presentSettingsHandler = { [weak self] in
+            self?.showSettings()
+        }
+        router.showNowPlayingHandler = { show in
+            PlayerService.shared.showNowPlaying = show
+        }
+    }
+
+    // MARK: Windows
+
+    func reopenMainWindow() {
+        // `hasVisibleWindows` is unreliable here: helper windows such as the
+        // desktop-lyrics overlay make it `true` even when the main window is
+        // hidden, so decide based on the main window itself. Closing only
+        // orders it out, so it is always still around — hidden and/or
+        // miniaturised, possibly behind other windows. Restore and front it.
+        guard let window = mainWindow else { return }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        // The window is on screen again: let the page's animations resume
+        // even if the occlusion observer lags the fronting, and bring the
+        // page itself back.
+        let onScreen = window.isVisible && !window.isMiniaturized
+        MainWindowVisibility.shared.update(isVisible: onScreen, isOnScreen: onScreen)
+    }
+
+    #if DEBUG
+    var debugSettingsNavigation: SettingsNavigationController? { settingsWindowController?.navigation }
+    #endif
+
+    @objc func showSettings() {
+        let controller = settingsWindowController ?? SettingsWindowController()
+        settingsWindowController = controller
+        controller.showWindow(nil)
+        controller.window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    #if DEBUG
+    func debugToggleMenuBarPopover() { menuBar.debugToggle() }
+    var debugMenuBarPopoverWindow: NSWindow? { menuBar.debugPopoverWindow }
+
+    @objc func showAutoMixDebug() {
+        if autoMixDebugWindowController == nil {
+            let window = NSWindow(contentViewController: AutoMixDebugViewController())
+            window.title = AutoMixDebugViewController.windowTitle
+            window.identifier = NSUserInterfaceItemIdentifier(AutoMixDebugViewController.windowID)
+            window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+            window.contentMinSize = NSSize(width: 560, height: 460)
+            window.setContentSize(NSSize(width: 560, height: 620))
+            window.isReleasedWhenClosed = false
+            window.center()
+            autoMixDebugWindowController = NSWindowController(window: window)
+        }
+        autoMixDebugWindowController?.showWindow(nil)
+        autoMixDebugWindowController?.window?.makeKeyAndOrderFront(nil)
+    }
+    #endif
+
+    // MARK: Keys and appearance
+
+    /// Deliver recording input before playback shortcuts or menu key
+    /// equivalents consume it.
+    static func interceptKeyEvent(_ event: NSEvent) -> NSEvent? {
+        if let recorder = event.window?.firstResponder as? ShortcutRecorderButton, recorder.isRecording {
+            recorder.keyDown(with: event)
+            return nil
+        }
+        // Outside recording, unmodified Esc closes the immersive playback page.
+        if event.window === shared?.mainWindow,
+           event.keyCode == 53,
+           event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+           PlayerService.shared.showNowPlaying {
+            PlayerService.shared.showNowPlaying = false
+            return nil
+        }
+        return ShortcutManager.shared.handleKeyEvent(event) ? nil : event
+    }
+
+    private static func applyAppearance(_ appearance: AppAppearance) {
+        NSApp.appearance = appearance.nsAppearance
+    }
+}
+
+/// What `PlaybackLifecycle` did for the SwiftUI scene: start sync, and on
+/// every activation change checkpoint playback and tell sync whether the app
+/// is in the foreground.
+@MainActor
+final class PlaybackLifecycleMac {
+    static let shared = PlaybackLifecycleMac()
+    private var bag = CancellableBag()
+
+    func start() {
+        Task { await SyncService.shared.start() }
+        let center = NotificationCenter.default
+        for (name, active) in [(NSApplication.didBecomeActiveNotification, true),
+                               (NSApplication.didResignActiveNotification, false)] {
+            center.publisher(for: name)
+                .sinkOnMain { _ in
+                    PlayerService.shared.checkpointPlayback()
+                    Task { await SyncService.shared.setForeground(active) }
+                }
+                .store(in: &bag)
+        }
     }
 }
 #endif

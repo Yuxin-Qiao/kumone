@@ -1,18 +1,10 @@
 #if os(macOS)
 import AppKit
-import SwiftUI
 
 public typealias PlatformImage = NSImage
 public typealias PlatformColor = NSColor
 public typealias PlatformView = NSView
 public typealias PlatformFont = NSFont
-public typealias PlatformViewRepresentable = NSViewRepresentable
-
-public extension Image {
-    init(platformImage: PlatformImage) {
-        self.init(nsImage: platformImage)
-    }
-}
 
 public extension PlatformImage {
     /// Renders the image into a circle of the given point diameter.
@@ -50,27 +42,15 @@ public enum Platform {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(string, forType: .string)
     }
-
-    public static var windowBackgroundColor: Color {
-        Color(nsColor: .windowBackgroundColor)
-    }
 }
 
 #elseif os(iOS)
 import UIKit
-import SwiftUI
 
 public typealias PlatformImage = UIImage
 public typealias PlatformColor = UIColor
 public typealias PlatformView = UIView
 public typealias PlatformFont = UIFont
-public typealias PlatformViewRepresentable = UIViewRepresentable
-
-public extension Image {
-    init(platformImage: PlatformImage) {
-        self.init(uiImage: platformImage)
-    }
-}
 
 public extension PlatformImage {
     /// Renders the image into a circle of the given point diameter.
@@ -105,10 +85,6 @@ public enum Platform {
 
     public static func copyToPasteboard(string: String) {
         UIPasteboard.general.string = string
-    }
-
-    public static var windowBackgroundColor: Color {
-        Color(uiColor: .systemBackground)
     }
 }
 #endif

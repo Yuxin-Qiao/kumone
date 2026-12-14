@@ -5,9 +5,16 @@ options:
   deploymentTarget:
     iOS: "16.0"
   createIntermediateGroups: true
+configs:
+  Debug: debug
+  Release: release
+  # Release plus App Store Connect signing, no sideload updater, CarPlay when
+  # configured. Selected with `-configuration TestFlight` by Scripts/testflight.sh.
+  TestFlight: release
 configFiles:
   Debug: Config/Debug.xcconfig
   Release: Config/Release.xcconfig
+  TestFlight: Config/TestFlight.xcconfig
 packages:
   KumoneIOSPackage:
     path: KumoneIOSPackage
@@ -17,15 +24,31 @@ targets:
     platform: iOS
     sources:
       - KumoneIOS
+      # The App Shortcuts provider (Siri phrases) has to be compiled into the
+      # app target itself: the App Intents metadata processor merges intents
+      # in from KumoneCore but only takes App Shortcuts from the app's own
+      # module. The macOS executable compiles the same file.
+      - path: ../Sources/KumoneLauncher/KumoneAppShortcuts.swift
+        buildPhase: sources
+      - path: ../Sources/Kumone/Resources/PrivacyInfo.xcprivacy
+        buildPhase: resources
+      - path: ../Sources/Kumone/Resources
+        excludes:
+          - PrivacyInfo.xcprivacy
+        buildPhase: resources
     configFiles:
       Debug: Config/Debug.xcconfig
       Release: Config/Release.xcconfig
+      TestFlight: Config/TestFlight.xcconfig
     dependencies:
       - package: KumoneIOSPackage
         product: KumoneIOSFeature
     settings:
       base:
-        CODE_SIGN_ENTITLEMENTS: Config/KumoneIOS.entitlements
+        # CODE_SIGN_ENTITLEMENTS is deliberately NOT set here. Target-level build
+        # settings override xcconfig, which would pin the entitlements file and
+        # silently defeat the CarPlay overlay in Config/Shared.xcconfig. The
+        # setting lives there instead, behind $(KUMONE_ENTITLEMENTS_FILE).
         ENABLE_PREVIEWS: YES
   KumoneIOSUITests:
     type: bundle.ui-testing
@@ -35,6 +58,7 @@ targets:
     configFiles:
       Debug: Config/Tests.xcconfig
       Release: Config/Tests.xcconfig
+      TestFlight: Config/Tests.xcconfig
     dependencies:
       - target: KumoneIOS
 schemes:
