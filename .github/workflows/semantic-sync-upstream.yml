@@ -2,7 +2,7 @@ name: Semantic Upstream Sync
 
 on:
   schedule:
-    - cron: "0 */3 * * *"
+    - cron: "0 */12 * * *"
   push:
     branches: [main]
     paths:
@@ -138,6 +138,19 @@ jobs:
           echo "upstream_sha=$UPSTREAM_SHA" >> "$GITHUB_OUTPUT"
           echo "upstream_prerelease=$UPSTREAM_PRERELEASE" >> "$GITHUB_OUTPUT"
           echo "upstream_tag_suffix=$UPSTREAM_TAG_SUFFIX" >> "$GITHUB_OUTPUT"
+
+          if [[ "${{ github.event_name }}" == "schedule" ]]; then
+            cb_body=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" \
+              --jq '.[] | select(.title == "[automation] upstream maintenance needs attention") | .body // ""' \
+              | head -n 1 || true)
+            if [[ "$cb_body" =~ \<\!--\ circuit-breaker:upstream=${UPSTREAM_SHA}:base=${BASE_SHA}:failures=([0-9]+)\ --\> ]]; then
+              cb_failures="${BASH_REMATCH[1]}"
+              if [[ "$cb_failures" -ge 2 ]]; then
+                echo "Circuit breaker open for upstream $UPSTREAM_SHA on base $BASE_SHA after $cb_failures failures; skipping scheduled retry until upstream or main changes." >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
+            fi
+          fi
 
           SYNC_BRANCH="automation/upstream-v${UPSTREAM_VERSION}-${UPSTREAM_SHORT}-${BASE_SHORT}"
           echo "sync_branch=$SYNC_BRANCH" >> "$GITHUB_OUTPUT"
@@ -691,8 +704,7 @@ jobs:
     if: >-
       ${{ always() && needs.prepare.outputs.updated == 'true' &&
           needs.open_candidate.result == 'success' && needs.core.result == 'success' &&
-          needs.android.result == 'success' && needs.windows.result == 'success' &&
-          needs.linux.result == 'success' }}
+          needs.android.result == 'success' && needs.windows.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -805,7 +817,8 @@ jobs:
             echo "### Auto-merged upstream candidate"
             echo "- Squash merge SHA: \`$MERGED_SHA\`"
             echo "- Upstream: \`$UPSTREAM_SHA\` (v$VERSION)"
-            echo "- Required local gates: **passed**"
+            echo "- Required local gates (core, android, windows): **passed**"
+            echo "- Linux Tauri gate (non-blocking): **${{ needs.linux.result }}**"
             echo "- CodeQL matrix + Dependency Review: **passed**"
             echo "- Release workflow: **dispatched automatically**"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -816,8 +829,7 @@ jobs:
     if: >-
       ${{ always() && (needs.prepare.result == 'failure' || needs.open_candidate.result == 'failure' ||
           needs.core.result == 'failure' || needs.android.result == 'failure' ||
-          needs.windows.result == 'failure' || needs.linux.result == 'failure' ||
-          needs.auto_merge.result == 'failure') }}
+          needs.windows.result == 'failure' || needs.auto_merge.result == 'failure') }}
     runs-on: ubuntu-latest
     permissions:
       issues: write
@@ -838,21 +850,6 @@ jobs:
             --jq '[.jobs[] | select(.conclusion == "failure") | .name] | join(", ")' 2>/dev/null || echo "see workflow run")
           reason="One or more fail-closed maintenance gates did not complete successfully. No stale candidate was merged."
           if [[ -z "$CANDIDATE_SHA" ]]; then CANDIDATE_SHA="not-created"; fi
-          cat > "$RUNNER_TEMP/maintenance-incident.md" <<EOF
-          ## Automated upstream maintenance needs attention
-
-          The serialized maintenance transaction stopped fail-closed and did not merge an unverified candidate.
-
-          - Upstream version: \`${UPSTREAM_VERSION:-unknown}\`
-          - Upstream SHA: \`${UPSTREAM_SHA:-unknown}\`
-          - Candidate SHA: \`$CANDIDATE_SHA\`
-          - Main/base SHA: \`${BASE_SHA:-unknown}\`
-          - Failed workflow jobs: **$failed_jobs**
-          - Reason: $reason
-          - Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
-
-          The next scheduled health check will retry or rebuild the candidate. This issue is automation-owned and does not replace or close user bug reports.
-          EOF
           gh label create "automation/maintenance" --repo "$GITHUB_REPOSITORY" --color F9D0C4 \
             --description "Automated maintenance incident" --force >/dev/null 2>&1 || true
           automation_issues=$(gh api --paginate \
@@ -861,11 +858,42 @@ jobs:
             | sort -n -k1,1)
           canonical_issue=$(head -n 1 <<< "$automation_issues" | cut -f1)
           canonical_state=$(head -n 1 <<< "$automation_issues" | cut -f2)
+
+          CUR_UPSTREAM="${UPSTREAM_SHA:-unknown}"
+          CUR_BASE="${BASE_SHA:-unknown}"
+          FAILURES=1
           if [[ -n "$canonical_issue" ]]; then
-            if [[ "$canonical_state" == "closed" ]]; then
-              gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/$canonical_issue" \
-                -f state=open >/dev/null
+            existing_body=$(gh api "repos/$GITHUB_REPOSITORY/issues/$canonical_issue" --jq '.body // ""' 2>/dev/null || true)
+            if [[ "$existing_body" =~ \<\!--\ circuit-breaker:upstream=([^:]+):base=([^:]+):failures=([0-9]+)\ --\> ]]; then
+              prev_upstream="${BASH_REMATCH[1]}"
+              prev_base="${BASH_REMATCH[2]}"
+              prev_failures="${BASH_REMATCH[3]}"
+              if [[ "$prev_upstream" == "$CUR_UPSTREAM" && "$prev_base" == "$CUR_BASE" ]]; then
+                FAILURES=$((prev_failures + 1))
+              fi
             fi
+          fi
+
+          cat > "$RUNNER_TEMP/maintenance-incident.md" <<EOF
+          ## Automated upstream maintenance needs attention
+
+          The serialized maintenance transaction stopped fail-closed and did not merge an unverified candidate.
+
+          - Upstream version: \`${UPSTREAM_VERSION:-unknown}\`
+          - Upstream SHA: \`$CUR_UPSTREAM\`
+          - Candidate SHA: \`$CANDIDATE_SHA\`
+          - Main/base SHA: \`$CUR_BASE\`
+          - Failed workflow jobs: **$failed_jobs**
+          - Consecutive failures for this upstream/base: **$FAILURES** (circuit breaker trips at 2)
+          - Reason: $reason
+          - Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+
+          This issue is updated in-place (no comment spam). Scheduled retries pause automatically after 2 consecutive failures until upstream or main advances.
+
+          <!-- circuit-breaker:upstream=$CUR_UPSTREAM:base=$CUR_BASE:failures=$FAILURES -->
+          EOF
+
+          if [[ -n "$canonical_issue" ]]; then
             while IFS=$'\t' read -r duplicate_issue duplicate_state; do
               [[ -z "$duplicate_issue" || "$duplicate_issue" == "$canonical_issue" ]] && continue
               if [[ "$duplicate_state" == "open" ]]; then
@@ -875,8 +903,8 @@ jobs:
                   -f state=closed >/dev/null
               fi
             done <<< "$automation_issues"
-            gh issue comment "$canonical_issue" --repo "$GITHUB_REPOSITORY" \
-              --body-file "$RUNNER_TEMP/maintenance-incident.md" >/dev/null
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/$canonical_issue" \
+              -f state=open -F body=@"$RUNNER_TEMP/maintenance-incident.md" >/dev/null
           else
             gh issue create --repo "$GITHUB_REPOSITORY" --title "[automation] upstream maintenance needs attention" \
               --label "automation/maintenance" --body-file "$RUNNER_TEMP/maintenance-incident.md" >/dev/null

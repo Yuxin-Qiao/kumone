@@ -8,7 +8,7 @@ on:
       - 'renovate.json'
       - '.github/workflows/renovate.yml'
   schedule:
-    - cron: '17 */6 * * *'
+    - cron: '17 3 * * 1'
   workflow_dispatch:
 
 permissions:

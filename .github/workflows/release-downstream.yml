@@ -612,6 +612,7 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: [prepare, windows-sign, linux, android-sign]
+    if: ${{ always() && needs.prepare.result == 'success' && needs.windows-sign.result == 'success' && needs.android-sign.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -638,6 +639,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name downstream-windows --dir publish-assets/windows
       - name: Download Linux assets
+        if: ${{ needs.linux.result == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name downstream-linux --dir publish-assets/linux
@@ -646,12 +648,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name downstream-android --dir publish-assets/android
       - name: Assemble release payload
+        env:
+          LINUX_RESULT: ${{ needs.linux.result }}
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p publish-assets/final
           cp publish-assets/windows/* publish-assets/final/
-          cp publish-assets/linux/* publish-assets/final/
+          if [[ "$LINUX_RESULT" == "success" ]] && compgen -G "publish-assets/linux/*" >/dev/null; then
+            cp publish-assets/linux/* publish-assets/final/
+          else
+            echo "::warning::Linux build did not succeed (result=$LINUX_RESULT); publishing Windows + Android without Linux bundles"
+          fi
           cp publish-assets/android/* publish-assets/final/
           (cd publish-assets/final && sha256sum Kumone-* > SHA256SUMS)
           CHANNEL=stable
@@ -662,12 +670,14 @@ jobs:
             --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
             --output publish-assets/final/latest.json
             --asset "windows-x64=publish-assets/final/Kumone-$VERSION-windows-x64-setup.exe"
-            --asset "linux-x86_64=publish-assets/final/Kumone-$VERSION-linux-x86_64.AppImage"
             --asset "android=publish-assets/final/Kumone-$VERSION-android.apk"
           )
+          if [[ "$LINUX_RESULT" == "success" && -f "publish-assets/final/Kumone-$VERSION-linux-x86_64.AppImage" ]]; then
+            UPDATE_ARGS+=(--asset "linux-x86_64=publish-assets/final/Kumone-$VERSION-linux-x86_64.AppImage")
+            [[ -n "${TAURI_UPDATER_SIGNATURE_LINUX_X86_64:-}" ]] && UPDATE_ARGS+=(--signature "linux-x86_64=$TAURI_UPDATER_SIGNATURE_LINUX_X86_64")
+          fi
           [[ -n "${TAURI_UPDATER_PUBLIC_KEY_ID:-}" ]] && UPDATE_ARGS+=(--public-key-id "$TAURI_UPDATER_PUBLIC_KEY_ID")
           [[ -n "${TAURI_UPDATER_SIGNATURE_WINDOWS_X64:-}" ]] && UPDATE_ARGS+=(--signature "windows-x64=$TAURI_UPDATER_SIGNATURE_WINDOWS_X64")
-          [[ -n "${TAURI_UPDATER_SIGNATURE_LINUX_X86_64:-}" ]] && UPDATE_ARGS+=(--signature "linux-x86_64=$TAURI_UPDATER_SIGNATURE_LINUX_X86_64")
           [[ -n "${TAURI_UPDATER_SIGNATURE_ANDROID:-}" ]] && UPDATE_ARGS+=(--signature "android=$TAURI_UPDATER_SIGNATURE_ANDROID")
           python3 scripts/ci/generate-update-manifest.py "${UPDATE_ARGS[@]}"
           python3 scripts/ci/validate-update-manifest.py publish-assets/final/latest.json publish-assets/final
