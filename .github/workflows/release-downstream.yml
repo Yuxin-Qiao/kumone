@@ -562,8 +562,8 @@ jobs:
           for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_PASSWORD; do
             [[ -n "${!name:-}" ]] || { echo "::error::$name is required for a signed Android release"; exit 1; }
           done
-          EXPECTED_KEYSTORE_SHA256="679cd8d890491caa93c96e8672699e6083c228e1c5087309432442375c370d9b"
-          EXPECTED_CERT_SHA256="BCAF88ACDB9F176CEE66C5350BB75107365EB65C40CED83A6BAAA930C4473A88"
+          EXPECTED_KEYSTORE_SHA256="2a719457ba1c7fd8992886b05ab0e3dc0b5f604cb0639c754d5ff0e32621a273"
+          EXPECTED_CERT_SHA256="3F2715594449893256D029E6330F671566998984887A299E23F7DF297488AC12"
           KEY_ALIAS="${ANDROID_KEY_ALIAS:-kumone-release}"
           KEYSTORE="$RUNNER_TEMP/kumone-release.jks"
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode --ignore-garbage > "$KEYSTORE"
