@@ -1,0 +1,92 @@
+name: Repo Hygiene & Stale Cleanup
+
+on:
+  schedule:
+    - cron: "15 5 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: repo-hygiene
+  cancel-in-progress: true
+
+jobs:
+  stale:
+    name: Close stale zombie issues and PRs
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Mark and close stale issues and PRs
+        uses: actions/stale@v9
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+          days-before-issue-stale: 30
+          days-before-issue-close: 7
+          days-before-pr-stale: 14
+          days-before-pr-close: 7
+          stale-issue-label: "stale"
+          stale-pr-label: "stale"
+          exempt-issue-labels: "pinned,keep,security,dependencies"
+          exempt-pr-labels: "pinned,keep,security"
+          remove-stale-when-updated: true
+          operations-per-run: 30
+          stale-issue-message: |
+            由于该 Issue 已超过 30 天无新进展，系统已自动将其标记为 `stale`。如果问题仍然存在，请在 7 天内补充信息或回复，否则将自动关闭。
+
+            This issue has been automatically marked as `stale` because it has had no activity for 30 days. It will be closed in 7 days if no further activity occurs.
+          close-issue-message: |
+            该 Issue 已在标记 `stale` 后连续 7 天无回复，系统已自动关闭。如有需要可随时重新打开。
+
+            Closed automatically due to 7 days of inactivity after being marked `stale`. Feel free to reopen if still needed.
+          stale-pr-message: |
+            该 PR 已超过 14 天无更新，系统已自动将其标记为 `stale`。如仍需合入，请在 7 天内更新或回复，否则将自动关闭。
+
+            This PR has been automatically marked as `stale` due to 14 days of inactivity. It will be closed in 7 days if no further activity occurs.
+          close-pr-message: |
+            该 PR 已在标记 `stale` 后连续 7 天无更新，系统已自动关闭以保持仓库整洁。
+
+            Closed automatically due to 7 days of inactivity after being marked `stale`.
+
+  prune-stale-branches:
+    name: Prune stale automation branches
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - name: Delete expired or merged automation branches
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          open_branches=$(gh pr list --repo "$REPO" --state open --limit 100 --json headRefName --jq '.[].headRefName')
+          cutoff_epoch=$(( $(date -u +%s) - 14 * 86400 ))
+          deleted=0
+
+          while IFS=$'\t' read -r branch sha; do
+            [[ -z "$branch" ]] && continue
+            [[ "$branch" == automation/* ]] || continue
+            [[ "$branch" == "automation/status" ]] && continue
+            if grep -Fxq "$branch" <<<"$open_branches"; then
+              echo "Skipping $branch (has open PR)"
+              continue
+            fi
+
+            commit_date=$(gh api "repos/$REPO/commits/$sha" --jq '.commit.committer.date')
+            commit_epoch=$(date -u -d "$commit_date" +%s 2>/dev/null || echo 0)
+            compare_status=$(gh api "repos/$REPO/compare/main...$sha" --jq '.status' 2>/dev/null || echo "diverged")
+
+            if [[ "$compare_status" == "behind" || "$compare_status" == "identical" ]] || [[ "$commit_epoch" -gt 0 && "$commit_epoch" -lt "$cutoff_epoch" ]]; then
+              echo "Deleting stale branch $branch (status=$compare_status date=$commit_date)"
+              gh api --method DELETE "repos/$REPO/git/refs/heads/$branch" >/dev/null || true
+              deleted=$((deleted + 1))
+            fi
+          done < <(gh api --paginate "repos/$REPO/branches?per_page=100" --jq '.[] | [.name, .commit.sha] | @tsv')
+
+          echo "Pruned $deleted stale automation branch(es)." >> "$GITHUB_STEP_SUMMARY"

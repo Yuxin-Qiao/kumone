@@ -1,0 +1,95 @@
+name: External PR Boundary Guard
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  guard:
+    name: Check upstream and workflow boundaries
+    if: >-
+      !startsWith(github.event.pull_request.head.ref, 'automation/upstream-') &&
+      !startsWith(github.event.pull_request.head.ref, 'renovate/')
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+      issues: write
+      contents: read
+    steps:
+      - name: Inspect changed paths via GitHub API
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          apple_hits=()
+          workflow_hits=()
+
+          while IFS= read -r path; do
+            [[ -z "$path" ]] && continue
+            case "$path" in
+              Sources/Kumone/*|Sources/KumoneLauncher/*|Package.swift|Package.resolved|AppIcon.icon/*|ios/*)
+                apple_hits+=("$path")
+                ;;
+              .github/workflows/*)
+                workflow_hits+=("$path")
+                ;;
+            esac
+          done < <(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files?per_page=100" --jq '.[].filename')
+
+          if [[ "${#apple_hits[@]}" -eq 0 && "${#workflow_hits[@]}" -eq 0 ]]; then
+            echo "No protected Apple or workflow paths touched in PR #$PR_NUMBER."
+            exit 0
+          fi
+
+          gh label create "needs-boundary-review" --repo "$REPO" --color D93F0B \
+            --description "Touches upstream-owned Apple/iOS or workflow files" --force >/dev/null 2>&1 || true
+          gh label create "area:automation" --repo "$REPO" --color D4C5F9 \
+            --description "Development or automation" --force >/dev/null 2>&1 || true
+
+          labels=("needs-boundary-review")
+          if [[ "${#workflow_hits[@]}" -gt 0 ]]; then
+            labels+=("area:automation")
+          fi
+          for label in "${labels[@]}"; do
+            gh pr edit "$PR_NUMBER" --repo "$REPO" --add-label "$label" >/dev/null
+          done
+
+          {
+            echo "<!-- pr-guard-notice -->"
+            echo "### Automated Boundary Review Notice"
+            echo ""
+            echo "检测到此 PR 修改了受保护的边界路径（外部 PR 不会自动合并，需由维护者人工审核）："
+            echo ""
+            if [[ "${#apple_hits[@]}" -gt 0 ]]; then
+              echo "- **上游苹果端路径**（\`Sources/Kumone/*\`, \`ios/*\`, \`Package.swift\` 等由上游 \`missuo/kumone\` 维护，下游同步会自动覆盖）："
+              for p in "${apple_hits[@]}"; do
+                echo "  - \`$p\`"
+              done
+            fi
+            if [[ "${#workflow_hits[@]}" -gt 0 ]]; then
+              echo "- **敏感 CI/CD 编排路径**（\`.github/workflows/*\`）："
+              for p in "${workflow_hits[@]}"; do
+                echo "  - \`$p\`"
+              done
+            fi
+          } > "$RUNNER_TEMP/pr-guard.md"
+
+          existing_id=$(gh api --paginate "repos/$REPO/issues/$PR_NUMBER/comments?per_page=100" \
+            --jq '.[] | select(.body | contains("<!-- pr-guard-notice -->")) | .id' | head -n 1 || true)
+          if [[ -n "$existing_id" ]]; then
+            gh api --method PATCH "repos/$REPO/issues/comments/$existing_id" \
+              -F body=@"$RUNNER_TEMP/pr-guard.md" >/dev/null
+          else
+            gh pr comment "$PR_NUMBER" --repo "$REPO" --body-file "$RUNNER_TEMP/pr-guard.md" >/dev/null
+          fi
