@@ -1,14 +1,22 @@
 {
-  "version": "0.2.5",
-  "tag": "downstream-v0.2.5",
-  "releaseUrl": "https://github.com/Yuxin-Qiao/kumone/releases/tag/downstream-v0.2.5",
-  "publishedAt": "2026-08-25T02:45:04Z",
+  "version": "0.4.2",
+  "tag": "downstream-v0.4.2",
+  "releaseUrl": "https://github.com/Yuxin-Qiao/kumone/releases/tag/downstream-v0.4.2",
+  "publishedAt": "2026-12-14T11:15:53Z",
   "assets": {
-    "Kumone-0.2.5-android.aab": "https://github.com/Yuxin-Qiao/kumone/releases/download/downstream-v0.2.5/Kumone-0.2.5-android.aab",
-    "Kumone-0.2.5-android.apk": "https://github.com/Yuxin-Qiao/kumone/releases/download/downstream-v0.2.5/Kumone-0.2.5-android.apk",
-    "Kumone-0.2.5-windows-x64-setup.exe": "https://github.com/Yuxin-Qiao/kumone/releases/download/downstream-v0.2.5/Kumone-0.2.5-windows-x64-setup.exe",
-    "SHA256SUMS": "https://github.com/Yuxin-Qiao/kumone/releases/download/downstream-v0.2.5/SHA256SUMS",
-    "SHA256SUMS-android": "https://github.com/Yuxin-Qiao/kumone/releases/download/downstream-v0.2.5/SHA256SUMS-android",
-    "SHA256SUMS-windows": "https://github.com/Yuxin-Qiao/kumone/releases/download/downstream-v0.2.5/SHA256SUMS-windows"
+    "ANDROID-SIGNING-STATUS.txt": "https://github.com/Yuxin-Qiao/kumone/releases/download/downstream-v0.4.2/ANDROID-SIGNING-STATUS.txt",
+    "Kumone-0.4.2-android.aab": "https://github.com/Yuxin-Qiao/kumone/releases/download/downstream-v0.4.2/Kumone-0.4.2-android.aab",
+    "Kumone-0.4.2-android.apk": "https://github.com/Yuxin-Qiao/kumone/releases/download/downstream-v0.4.2/Kumone-0.4.2-android.apk",
+    "Kumone-0.4.2-android.apk.idsig": "https://github.com/Yuxin-Qiao/kumone/releases/download/downstream-v0.4.2/Kumone-0.4.2-android.apk.idsig",
+    "Kumone-0.4.2-linux-x86_64.AppImage": "https://github.com/Yuxin-Qiao/kumone/releases/download/downstream-v0.4.2/Kumone-0.4.2-linux-x86_64.AppImage",
+    "Kumone-0.4.2-linux-x86_64.deb": "https://github.com/Yuxin-Qiao/kumone/releases/download/downstream-v0.4.2/Kumone-0.4.2-linux-x86_64.deb",
+    "Kumone-0.4.2-linux-x86_64.rpm": "https://github.com/Yuxin-Qiao/kumone/releases/download/downstream-v0.4.2/Kumone-0.4.2-linux-x86_64.rpm",
+    "Kumone-0.4.2-windows-x64-setup.exe": "https://github.com/Yuxin-Qiao/kumone/releases/download/downstream-v0.4.2/Kumone-0.4.2-windows-x64-setup.exe",
+    "latest.json": "https://github.com/Yuxin-Qiao/kumone/releases/download/downstream-v0.4.2/latest.json",
+    "SHA256SUMS": "https://github.com/Yuxin-Qiao/kumone/releases/download/downstream-v0.4.2/SHA256SUMS",
+    "SHA256SUMS-android": "https://github.com/Yuxin-Qiao/kumone/releases/download/downstream-v0.4.2/SHA256SUMS-android",
+    "SHA256SUMS-linux": "https://github.com/Yuxin-Qiao/kumone/releases/download/downstream-v0.4.2/SHA256SUMS-linux",
+    "SHA256SUMS-windows": "https://github.com/Yuxin-Qiao/kumone/releases/download/downstream-v0.4.2/SHA256SUMS-windows",
+    "WINDOWS-SIGNING-STATUS.md": "https://github.com/Yuxin-Qiao/kumone/releases/download/downstream-v0.4.2/WINDOWS-SIGNING-STATUS.md"
   }
 }
