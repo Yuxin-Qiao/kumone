@@ -151,7 +151,7 @@ jobs:
           set -euo pipefail
           [[ -n "${ANDROID_KEYSTORE_BASE64:-}" ]] || { echo "::error::ANDROID_KEYSTORE_BASE64 is missing"; exit 1; }
           [[ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ]] || { echo "::error::ANDROID_KEYSTORE_PASSWORD is missing"; exit 1; }
-          EXPECTED_CERT_SHA256="BCAF88ACDB9F176CEE66C5350BB75107365EB65C40CED83A6BAAA930C4473A88"
+          EXPECTED_CERT_SHA256="3F2715594449893256D029E6330F671566998984887A299E23F7DF297488AC12"
           KEYSTORE="$RUNNER_TEMP/kumone-release.jks"
 
           python3 - <<'PY'
@@ -332,7 +332,7 @@ jobs:
           [[ $(stat -c%s "$DEB") -le $((25 * 1024 * 1024)) ]]
           [[ $(stat -c%s "$RPM") -le $((25 * 1024 * 1024)) ]]
 
-          EXPECTED_CERT_SHA256="BCAF88ACDB9F176CEE66C5350BB75107365EB65C40CED83A6BAAA930C4473A88"
+          EXPECTED_CERT_SHA256="3F2715594449893256D029E6330F671566998984887A299E23F7DF297488AC12"
           grep -Fx "Android signing identity: $EXPECTED_CERT_SHA256" "$FINAL/ANDROID-SIGNING-STATUS.txt"
           (cd "$FINAL" && sha256sum Kumone-* > SHA256SUMS)
 
