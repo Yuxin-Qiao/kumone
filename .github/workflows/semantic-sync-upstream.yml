@@ -274,19 +274,19 @@ jobs:
                   echo "downstream owns conflict: $path"
                   if git cat-file -e "$BASE_SHA:$path" 2>/dev/null; then
                     git checkout --ours -- "$path"
+                    git add -A -- "$path"
                   else
                     git rm -f --ignore-unmatch -- "$path"
                   fi
-                  git add -A -- "$path"
                   ;;
                 CHANGELOG.md|Package.swift|Package.resolved|.gitignore|Sources/Kumone/*|Sources/KumoneLauncher/*|AppIcon.icon/*|ios/*|Scripts/*|MacAssets.xcassets/*|Tests/*|Makefile|.airbuild|.airbuild/*)
                   echo "upstream owns conflict: $path"
                   if git cat-file -e "$UPSTREAM_SHA:$path" 2>/dev/null; then
                     git checkout "$UPSTREAM_SHA" -- "$path"
+                    git add -A -- "$path"
                   else
                     git rm -f --ignore-unmatch -- "$path"
                   fi
-                  git add -A -- "$path"
                   ;;
                 *)
                   echo "::error::Unclassified upstream conflict: $path"
