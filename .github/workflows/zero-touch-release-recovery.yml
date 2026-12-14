@@ -392,7 +392,10 @@ jobs:
         run: |
           set -euo pipefail
           TAG="downstream-v$VERSION"
-          TAG_SHA=$(gh api "repos/$REPO/git/ref/tags/$TAG" --jq '.object.sha' 2>/dev/null || true)
+          TAG_SHA=""
+          if raw_sha=$(gh api "repos/$REPO/git/ref/tags/$TAG" --jq '.object.sha // empty' 2>/dev/null); then
+            [[ "$raw_sha" =~ ^[0-9a-f]{40}$ ]] && TAG_SHA="$raw_sha"
+          fi
           RELEASE_EXISTS=false
           gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1 && RELEASE_EXISTS=true
 
