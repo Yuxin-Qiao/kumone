@@ -1,5 +1,5 @@
 #if os(iOS)
-import SwiftUI
+import Combine
 import UIKit
 
 /// iOS in-app updater, Dopamine-style. Detects a newer GitHub release,
@@ -30,6 +30,10 @@ final class IOSUpdater: NSObject, ObservableObject {
 
     private var downloadTask: URLSessionDownloadTask?
     private var progressContinuation: CheckedContinuation<URL, Error>?
+    /// Destination filename for the current download. Set on the main actor in
+    /// `download(_:)` before the task starts, then read once from the download
+    /// delegate queue — the download is single-flight, so this hand-off is safe.
+    nonisolated(unsafe) private var pendingDownloadFilename = "Kumone.ipa"
 
     func check(interactive: Bool) {
         phase = .checking
@@ -82,19 +86,21 @@ final class IOSUpdater: NSObject, ObservableObject {
         }
     }
 
-    /// Non-TrollStore path: download the IPA ourselves (with a progress ring),
-    /// then present a share/save sheet to pass it to a signer (AltStore, etc.).
+    /// Non-TrollStore path: download the IPA into Documents (findable in the
+    /// Files app under On My iPhone ▸ Kumone), then open the share sheet so the
+    /// user can Save to Files or hand it straight to a signing app.
     func download(_ release: ReleaseChecker.Release) {
         guard let ipaURL = release.ipaURL else {
             openReleasePage(release)
             return
         }
+        pendingDownloadFilename = "Kumone-\(release.version).ipa"
         phase = .downloading(0)
         Task {
             do {
                 let localURL = try await downloadIPA(from: ipaURL)
                 phase = .readyToInstall(localURL)
-                presentShareSheet(for: localURL)
+                share(localURL)
             } catch {
                 phase = .failed(error.localizedDescription)
             }
@@ -117,12 +123,28 @@ final class IOSUpdater: NSObject, ObservableObject {
         }
     }
 
-    private func presentShareSheet(for url: URL) {
+    /// Present the system share sheet for the downloaded IPA. This offers both
+    /// "Save to Files" and "Copy to <app>" for any installed signing tool
+    /// (全能签 / ESign / AltStore / Sideloadly …) that registers as an `.ipa`
+    /// document handler — the direct import path requested in #50. Re-invokable
+    /// from the "导入到签名工具" button in the sheet.
+    func share(_ url: URL) {
         guard let scene = UIApplication.shared.connectedScenes
             .first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene,
               let root = scene.keyWindow?.rootViewController else { return }
-        let picker = UIDocumentPickerViewController(forExporting: [url])
-        root.present(picker, animated: true)
+        // Present on top of whatever is frontmost (the update sheet is itself a
+        // presented controller).
+        var presenter = root
+        while let next = presenter.presentedViewController { presenter = next }
+        let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        // iPad requires a popover anchor.
+        if let pop = activity.popoverPresentationController {
+            pop.sourceView = presenter.view
+            pop.sourceRect = CGRect(x: presenter.view.bounds.midX,
+                                    y: presenter.view.bounds.midY, width: 0, height: 0)
+            pop.permittedArrowDirections = []
+        }
+        presenter.present(activity, animated: true)
     }
 }
 
@@ -139,9 +161,14 @@ extension IOSUpdater: URLSessionDownloadDelegate {
 
     nonisolated func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                                 didFinishDownloadingTo location: URL) {
-        // Move to a stable .ipa path before the temp file is reaped.
-        let dest = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Kumone-update.ipa")
+        // Move into Documents (findable in Files under On My iPhone ▸ Kumone via
+        // UIFileSharingEnabled) before the temp download is reaped.
+        let dir = (try? FileManager.default.url(for: .documentDirectory,
+                                                in: .userDomainMask,
+                                                appropriateFor: nil,
+                                                create: true))
+            ?? FileManager.default.temporaryDirectory
+        let dest = dir.appendingPathComponent(pendingDownloadFilename)
         try? FileManager.default.removeItem(at: dest)
         let moved = (try? { try FileManager.default.moveItem(at: location, to: dest); return true }()) ?? false
         let result = moved ? dest : location
@@ -161,117 +188,4 @@ extension IOSUpdater: URLSessionDownloadDelegate {
     }
 }
 
-// MARK: - UI
-
-struct IOSUpdaterSheet: View {
-    @StateObject private var updater = IOSUpdater.shared
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        VStack(spacing: 22) {
-            switch updater.phase {
-            case .checking:
-                ProgressView()
-                Text("正在检查更新…").foregroundStyle(.secondary)
-
-            case .upToDate:
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 44)).foregroundStyle(.green)
-                Text("已是最新版本").font(.headline)
-                doneButton
-
-            case .available(let release):
-                Image(systemName: "arrow.down.circle.fill")
-                    .font(.system(size: 44)).foregroundStyle(Theme.accent)
-                VStack(spacing: 4) {
-                    Text("发现新版本 \(release.version)").font(.headline)
-                    Text("当前版本 \(ReleaseChecker.currentVersion)")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Text("已装 TrollStore（巨魔）将自动安装；否则用「下载 IPA」手动侧载")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                primaryButton("自动安装（TrollStore）") { updater.installViaTrollStore(release) }
-                Button("下载 IPA 手动侧载") { updater.download(release) }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Theme.accent)
-                laterButton
-
-            case .downloading(let progress):
-                ProgressRing(progress: progress)
-                Text("正在下载 \(Int(progress * 100))%")
-                    .font(.headline).monospacedDigit()
-
-            case .readyToInstall:
-                Image(systemName: "square.and.arrow.down.fill")
-                    .font(.system(size: 40)).foregroundStyle(Theme.accent)
-                Text("已下载，请用侧载工具安装").font(.headline)
-                    .multilineTextAlignment(.center)
-                doneButton
-
-            case .handedOff:
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 44)).foregroundStyle(.green)
-                Text("已移交 TrollStore 安装").font(.headline)
-                Text("请在 TrollStore 中完成安装").font(.caption).foregroundStyle(.secondary)
-                doneButton
-
-            case .failed(let message):
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 40)).foregroundStyle(.orange)
-                Text(message).font(.subheadline)
-                    .multilineTextAlignment(.center).foregroundStyle(.secondary)
-                doneButton
-
-            case .idle:
-                EmptyView()
-            }
-        }
-        .padding(32)
-        .frame(maxWidth: .infinity)
-        .presentationDetents([.height(360)])
-    }
-
-    private func primaryButton(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
-                .frame(maxWidth: .infinity).padding(.vertical, 12)
-                .background(Theme.accentGradient, in: Capsule())
-        }
-        .buttonStyle(.pressable)
-    }
-
-    private var laterButton: some View {
-        Button("稍后") { dismiss() }
-            .buttonStyle(.plain).font(.system(size: 13)).foregroundStyle(.secondary)
-    }
-
-    private var doneButton: some View {
-        Button("完成") { dismiss() }.buttonStyle(.pressable)
-    }
-}
-
-/// Circular download-progress ring.
-struct ProgressRing: View {
-    let progress: Double
-
-    var body: some View {
-        ZStack {
-            Circle()
-                .stroke(.primary.opacity(0.12), lineWidth: 8)
-            Circle()
-                .trim(from: 0, to: progress)
-                .stroke(Theme.accentGradient,
-                        style: StrokeStyle(lineWidth: 8, lineCap: .round))
-                .rotationEffect(.degrees(-90))
-                .animation(.easeInOut(duration: 0.2), value: progress)
-            Text("\(Int(progress * 100))")
-                .font(.system(size: 22, weight: .bold, design: .rounded))
-                .monospacedDigit()
-        }
-        .frame(width: 96, height: 96)
-    }
-}
 #endif

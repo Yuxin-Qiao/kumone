@@ -1,10 +1,22 @@
 import Accelerate
 import AVFoundation
+import Combine
 import Foundation
 import MediaToolbox
 
 /// Real-time band levels pulled out of the playing audio.
 ///
+#if os(macOS)
+/// `PlaybackEngine` hands us every buffer of its final mixed output (see
+/// `setOutputSampleSink`) and we run a small FFT over it. That callback is a
+/// real-time audio thread: everything it touches below is preallocated,
+/// lock-free and allocation-free.
+///
+/// The mixer's tap hears whatever the listener hears — both decks and a
+/// pre-rendered segment during a hand-over — so there is nothing to re-wire per
+/// track. See `tapState`, which callers use to decide between real levels,
+/// holding still, and the decorative fallback.
+#else
 /// `AVPlayer` exposes no metering, so we splice an `MTAudioProcessingTap` into
 /// the player item's audio mix and run a small FFT on the PCM it hands us. The
 /// tap runs on a real-time audio thread: everything it touches below is
@@ -14,14 +26,26 @@ import MediaToolbox
 /// and a source server that refuses byte-range requests never produces one. See
 /// `tapState`, which callers use to decide between real levels, holding still,
 /// and the decorative fallback.
+#endif
 @MainActor
-final class AudioSpectrum {
+final class AudioSpectrum: ObservableObject {
     static let shared = AudioSpectrum()
 
     /// Number of frequency bands published to the UI. Read from the audio thread
     /// too, so it stays outside the actor's isolation.
     nonisolated static let bandCount = 4
 
+    #if os(macOS)
+    /// One store for the life of the process: the engine's tap is installed
+    /// once on a mixer that never goes away, so — unlike a per-item player tap —
+    /// there is no outgoing analyzer to leave writing over the new track. It is
+    /// cleared at the points where silence is correct instead of replaced.
+    ///
+    /// `nonisolated` because the audio thread writes into it directly; every
+    /// field it exposes is a plain slot, so a torn read costs one stale bar.
+    private nonisolated let store = SpectrumStore()
+    private var activeStore: SpectrumStore { store }
+    #else
     /// Replaced for each new item rather than cleared.
     ///
     /// The outgoing track's tap keeps running until its player item is actually
@@ -31,10 +55,21 @@ final class AudioSpectrum {
     /// fresh store leaves the old tap writing to one nobody reads, which it
     /// keeps alive on its own until it is finalized.
     private var store = SpectrumStore()
+
+    /// The store the AutoMix engine's mixer tap writes, when iOS plays through
+    /// `PlaybackEngine` instead of `AVPlayer` (#222). Permanent, like macOS's
+    /// one store, for the same reason: the tap is installed once and never
+    /// re-wired per track. `readsEngineStore` says which of the two the bars
+    /// show; whichever player is carrying the song selects it.
+    private nonisolated let engineStore = SpectrumStore()
+    private var readsEngineStore = false
+
+    private var activeStore: SpectrumStore { readsEngineStore ? engineStore : store }
+    #endif
     private init() {}
 
     /// True while the tap is actually delivering samples for the current track.
-    var isLive: Bool { store.isLive }
+    var isLive: Bool { activeStore.isLive }
 
     /// What is known about the current track's tap.
     ///
@@ -54,16 +89,34 @@ final class AudioSpectrum {
         case untappable
     }
 
-    private(set) var tapState: TapState = .idle
+    @Published private(set) var tapState: TapState = .idle
 
     /// Latest level for one band, already smoothed and normalized to `0...1`.
     /// A single pointer read — cheap enough to call per bar, per frame.
     func level(at index: Int) -> Float {
-        store.level(at: index)
+        activeStore.level(at: index)
     }
 
+    /// One buffer of the engine's final output. Called on a real-time audio
+    /// thread — allocates nothing, locks nothing, hops no actor.
+    nonisolated func ingest(_ buffer: AVAudioPCMBuffer) {
+        #if os(macOS)
+        store.ingest(buffer)
+        #else
+        engineStore.ingest(buffer)
+        #endif
+    }
 
-    /// Builds the audio mix that feeds this analyzer.
+    /// Call once a deck is actually carrying the track: the mixer's tap is
+    /// permanent, so every source the engine can play is a tapped one.
+    func markTapped() {
+        #if os(iOS)
+        readsEngineStore = true
+        #endif
+        tapState = .tapped
+    }
+
+    /// Builds the audio mix that feeds this analyzer for AVPlayer-backed playback.
     ///
     /// - Returns: `nil` when the track can't be tapped, in which case the caller
     ///   should play the item as-is and let the UI fall back.
@@ -73,6 +126,9 @@ final class AudioSpectrum {
         params.audioTapProcessor = tap
         let mix = AVMutableAudioMix()
         mix.inputParameters = [params]
+        #if os(iOS)
+        readsEngineStore = false
+        #endif
         tapState = .tapped
         return mix
     }
@@ -81,33 +137,44 @@ final class AudioSpectrum {
     /// bars hold still instead of falling back while the answer is unknown.
     func beginPreparing() {
         tapState = .preparing
+        #if os(macOS)
+        store.reset()
+        #else
         store = SpectrumStore()
+        engineStore.reset()
+        #endif
     }
 
     /// Call once it's settled that this source can't be tapped.
     func markUntappable() {
         tapState = .untappable
-        store.reset()
+        activeStore.reset()
     }
 
     /// Call when playback stops entirely.
     func markIdle() {
         tapState = .idle
-        store.reset()
+        activeStore.reset()
     }
 
     /// Silences the bands without forgetting that the current item is tapped —
     /// pausing shouldn't make a tapped track look untappable when it resumes.
     func reset() {
-        store.reset()
+        activeStore.reset()
     }
 }
 
 // MARK: - Lock-free store shared with the audio thread
 
+#if os(macOS)
+/// Backing storage for the tap. Read by `AudioSpectrum` on the main actor and
+/// written from the engine's audio thread; every field it exposes is a plain
+/// `Float` slot, so a torn read costs at most one slightly stale bar.
+#else
 /// Backing storage for the tap. Held by `AudioSpectrum` on the main actor and by
 /// the tap's `clientInfo` on the audio thread; every field it exposes is a plain
 /// `Float` slot, so a torn read costs at most one slightly stale bar.
+#endif
 private final class SpectrumStore: @unchecked Sendable {
     /// FFT window. 512 samples ≈ 12ms at 44.1kHz — fast enough to feel reactive,
     /// long enough to resolve bass.
@@ -130,10 +197,20 @@ private final class SpectrumStore: @unchecked Sendable {
     private let magnitudes: UnsafeMutablePointer<Float>
     private let fftSetup: FFTSetup?
 
+    #if os(macOS)
+    /// Source format, learned from the buffers themselves.
+    #else
     /// Source format, learned in the tap's prepare callback.
+    #endif
     private var sampleRate: Double = 44_100
     private var channelCount = 2
     private var isInterleaved = true
+
+    #if os(iOS)
+    /// The same tap performs both jobs: shape the PCM first, then analyze what
+    /// the listener will actually hear. It owns only preallocated storage.
+    private let equalizer = GraphicEqualizerDSP()
+    #endif
 
     /// Band definitions resolved to bin indices for the current sample rate.
     private let binLo: UnsafeMutablePointer<Int32>
@@ -211,6 +288,30 @@ private final class SpectrumStore: @unchecked Sendable {
 
     // MARK: Tap plumbing
 
+    /// Analyze one buffer from the engine's mixer tap.
+    ///
+    /// The mixer hands us non-interleaved float in practice; `process` reads the
+    /// first buffer of the list either way, which is the left channel there and
+    /// the interleaved frames if the format ever changes under us. The engine
+    /// has already applied the listener's EQ upstream of its tap (iOS), so this
+    /// path only measures — it must not shape the buffer a second time.
+    func ingest(_ buffer: AVAudioPCMBuffer) {
+        adoptIfNeeded(buffer.format.streamDescription.pointee)
+        process(buffer.mutableAudioBufferList, frames: Int(buffer.frameLength), shapes: false)
+    }
+
+    /// Re-resolve the band bins when the source format actually changes.
+    /// Called per buffer, so the common case must be the early return: `adopt`
+    /// also re-seeds the tracking windows, and doing that every buffer would
+    /// freeze them at their calibrated defaults.
+    private func adoptIfNeeded(_ format: AudioStreamBasicDescription) {
+        let interleaved = (format.mFormatFlags & kAudioFormatFlagIsNonInterleaved) == 0
+        guard format.mSampleRate != sampleRate
+            || Int(format.mChannelsPerFrame) != channelCount
+            || interleaved != isInterleaved else { return }
+        adopt(format: format)
+    }
+
     func makeTap() -> MTAudioProcessingTap? {
         // The tap holds an unmanaged +1 reference; `finalize` gives it back.
         let retained = Unmanaged.passRetained(self)
@@ -258,6 +359,9 @@ private final class SpectrumStore: @unchecked Sendable {
         sampleRate = format.mSampleRate > 0 ? format.mSampleRate : 44_100
         channelCount = max(1, Int(format.mChannelsPerFrame))
         isInterleaved = (format.mFormatFlags & kAudioFormatFlagIsNonInterleaved) == 0
+        #if os(iOS)
+        equalizer.configure(format: format)
+        #endif
 
         // Resolve each band to bin indices once, here, so the process callback
         // touches nothing but plain buffers — iterating a Swift array of tuples
@@ -331,8 +435,15 @@ private final class SpectrumStore: @unchecked Sendable {
     private static let silenceDB: Float = -70
 
 
-    fileprivate func process(_ bufferList: UnsafeMutablePointer<AudioBufferList>, frames: Int) {
+    /// - Parameter shapes: run the iOS equalizer over the buffer first. True
+    ///   for the `AVPlayer` tap, which is where that EQ lives; false for the
+    ///   engine's mixer tap, which sees already-shaped output.
+    fileprivate func process(_ bufferList: UnsafeMutablePointer<AudioBufferList>, frames: Int,
+                             shapes: Bool = true) {
         guard frames > 0 else { return }
+        #if os(iOS)
+        if shapes { equalizer.process(bufferList, frames: frames) }
+        #endif
         let abl = UnsafeMutableAudioBufferListPointer(bufferList)
         guard let first = abl.first, let raw = first.mData else { return }
 
