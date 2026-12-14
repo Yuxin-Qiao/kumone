@@ -4,16 +4,16 @@
   "status": "candidate",
   "upstream_version": "0.4.2",
   "upstream_sha": "a2d730ccd6ef403865c63916df60f666cbed7811",
-  "base_sha": "22d42b7ace98a192087cfd40256eba847b8befec",
+  "base_sha": "ebfe1f74ba2ffd135db70873e5c45e107665c513",
   "merge_base": "8e11d1a991e038b009b3f7cebfefbbe681c1d8c0",
-  "branch": "automation/upstream-v0.4.2-a2d730ccd6ef-22d42b7ace98",
+  "branch": "automation/upstream-v0.4.2-a2d730ccd6ef-ebfe1f74ba2f",
   "upstream_prerelease": false,
   "upstream_tag_suffix": "",
-  "ownership_conflict_count": 37,
+  "ownership_conflict_count": 4,
   "ambiguous_conflicts": false,
   "protected_apple_changes": 0,
   "upstream_apple_delta_count": 412,
   "downstream_added_apple_delta_count": 0,
   "mode": "live",
-  "updated_at": "2026-12-14T10:04:34Z"
+  "updated_at": "2026-12-14T10:16:45Z"
 }
