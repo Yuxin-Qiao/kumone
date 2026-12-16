@@ -4,9 +4,9 @@
   "status": "candidate",
   "upstream_version": "0.4.2",
   "upstream_sha": "a2d730ccd6ef403865c63916df60f666cbed7811",
-  "base_sha": "0722a5d2b48e24b57e9a87fcaa6abe65bb2e4c16",
+  "base_sha": "42a603e1d0c747e48b3c9406f6cf74f08d63c02f",
   "merge_base": "8e11d1a991e038b009b3f7cebfefbbe681c1d8c0",
-  "branch": "automation/upstream-v0.4.2-a2d730ccd6ef-0722a5d2b48e",
+  "branch": "automation/upstream-v0.4.2-a2d730ccd6ef-42a603e1d0c7",
   "upstream_prerelease": false,
   "upstream_tag_suffix": "",
   "ownership_conflict_count": 3,
@@ -15,5 +15,5 @@
   "upstream_apple_delta_count": 412,
   "downstream_added_apple_delta_count": 0,
   "mode": "live",
-  "updated_at": "2026-12-16T05:37:03Z"
+  "updated_at": "2026-12-16T20:49:18Z"
 }
